@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: Simple Optimizador de Imágenes
- * Description: Optimiza automáticamente imágenes: convierte JPG/PNG a WebP, limita tamaño y dimensiones, valida nombres, y elimina tamaños intermedios. Cada función es activable de forma independiente.
- * Version: 1.12
+ * Description: Optimiza automáticamente imágenes: convierte a WebP o JPG, limita tamaño y dimensiones, valida nombres, y elimina tamaños intermedios. Cada función es activable de forma independiente.
+ * Version: 1.13
  * Author: Paco Castilla
  * Author URI: https://macgrafic.com
  * License: GPL2
@@ -29,6 +29,8 @@ class PK_Restringir_Imagenes {
 		'mod_dimensiones' => 1,
 		'mod_peso'        => 1,
 		'mod_nombres'     => 1,
+		// Formato de salida de la conversión: 'webp' o 'jpg'
+		'formato_salida'  => 'webp',
 		// Valores
 		'max_file_size'    => 1.5,
 		'max_width'        => 1200,
@@ -52,9 +54,9 @@ class PK_Restringir_Imagenes {
 		// Validación al subir (peso, dimensiones, nombres — según módulos)
 		add_filter('wp_handle_upload_prefilter', array($this, 'validar_imagen_subida'));
 
-		// Módulo: Convertir a WebP
+		// Módulo: Convertir formato (WebP o JPG). La clave sigue siendo mod_webp por compatibilidad
 		if ($this->opts['mod_webp']) {
-			add_filter('wp_handle_upload', array($this, 'convertir_a_webp'));
+			add_filter('wp_handle_upload', array($this, 'convertir_formato'));
 		}
 
 		// Módulo: Deshabilitar tamaños intermedios
@@ -64,6 +66,13 @@ class PK_Restringir_Imagenes {
 			add_filter('woocommerce_get_image_size_thumbnail',         array($this, 'deshabilitar_tamano_woocommerce'));
 			add_filter('woocommerce_get_image_size_single',            array($this, 'deshabilitar_tamano_woocommerce'));
 			add_filter('big_image_size_threshold', '__return_false');
+		}
+
+		// WordPress 7.1+ genera las miniaturas en el navegador y las sube una a una, sin pasar
+		// por intermediate_image_sizes_advanced y validando también el nombre de cada miniatura
+		// ("foto-150x150"). Se vuelve al procesado en servidor si algún módulo depende de ello.
+		if ($this->opts['mod_tamanos'] || $this->opts['mod_nombres']) {
+			add_filter('wp_client_side_media_processing_enabled', '__return_false');
 		}
 
 		// Admin
@@ -96,6 +105,8 @@ class PK_Restringir_Imagenes {
 		foreach (array('mod_webp', 'mod_tamanos', 'mod_dimensiones', 'mod_peso', 'mod_nombres') as $mod) {
 			$clean[$mod] = !empty($input[$mod]) ? 1 : 0;
 		}
+		// Formato de salida (lista cerrada)
+		$clean['formato_salida'] = (isset($input['formato_salida']) && $input['formato_salida'] === 'jpg') ? 'jpg' : 'webp';
 		// Valores numéricos
 		$clean['max_file_size']     = isset($input['max_file_size'])     ? floatval($input['max_file_size'])  : $this->defaults['max_file_size'];
 		$clean['max_width']         = isset($input['max_width'])         ? absint($input['max_width'])         : $this->defaults['max_width'];
@@ -215,6 +226,23 @@ class PK_Restringir_Imagenes {
 		}
 		.pk-toggle input:checked + .pk-toggle-slider { background: #6c63ff; }
 		.pk-toggle input:checked + .pk-toggle-slider:before { transform: translateX(20px); }
+
+		/* ── Selector de formato ── */
+		.pk-formats { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+		.pk-format {
+			display: flex;
+			align-items: flex-start;
+			gap: 10px;
+			padding: 12px 14px;
+			background: #fff;
+			border: 1.5px solid #ddd;
+			border-radius: 8px;
+			cursor: pointer;
+		}
+		.pk-format:has(input:checked) { border-color: #6c63ff; background: #f3f1ff; }
+		.pk-format input[type="radio"] { margin: 2px 0 0; flex-shrink: 0; }
+		.pk-format strong { display: block; font-size: 13px; color: #1e1e2e; }
+		.pk-format small { display: block; margin-top: 2px; font-size: 11px; line-height: 1.5; color: #777; }
 
 		/* ── Campos numéricos ── */
 		.pk-fields {
@@ -397,6 +425,7 @@ class PK_Restringir_Imagenes {
 			$(".pk-module input[type=checkbox]").each(function() {
 				toggleModule(this);
 			});
+			$("#mod_webp").each(function() { toggleSubsection(this, "sub-formato"); });
 			$("#mod_peso").each(function() { toggleSubsection(this, "sub-peso"); });
 			$("#mod_dimensiones").each(function() { toggleSubsection(this, "sub-dimensiones"); });
 			$("#mod_nombres").each(function() { toggleSubsection(this, "sub-nombres"); });
@@ -405,6 +434,7 @@ class PK_Restringir_Imagenes {
 			$(".pk-module input[type=checkbox]").on("change", function() {
 				toggleModule(this);
 			});
+			$("#mod_webp").on("change", function() { toggleSubsection(this, "sub-formato"); });
 			$("#mod_peso").on("change", function() { toggleSubsection(this, "sub-peso"); });
 			$("#mod_dimensiones").on("change", function() { toggleSubsection(this, "sub-dimensiones"); });
 			$("#mod_nombres").on("change", function() { toggleSubsection(this, "sub-nombres"); });
@@ -444,12 +474,36 @@ class PK_Restringir_Imagenes {
 						<div class="pk-section-title">Módulos</div>
 						<div class="pk-modules">
 
-							<?php $this->render_modulo(
-								'mod_webp',
-								'🔄  Convertir a WebP',
-								'Convierte automáticamente JPG y PNG a WebP (calidad 85) al subir.',
-								$o['mod_webp']
-							); ?>
+							<!-- Módulo conversión con selector de formato -->
+							<div class="pk-module <?php echo $o['mod_webp'] ? 'active' : ''; ?>" style="flex-wrap:wrap;">
+								<div class="pk-module-info">
+									<strong>🔄  Convertir formato</strong>
+									<span>Convierte las imágenes JPG, PNG y WebP al formato elegido al subirlas (calidad 85).</span>
+								</div>
+								<label class="pk-toggle">
+									<input type="checkbox" id="mod_webp" name="pk_optimizador_settings[mod_webp]" value="1" <?php checked($o['mod_webp'], 1); ?>>
+									<span class="pk-toggle-slider"></span>
+								</label>
+								<div class="pk-subsection <?php echo !$o['mod_webp'] ? 'disabled' : ''; ?>" id="sub-formato" style="width:100%;margin-top:14px;">
+									<span class="pk-subsection-label">Formato de salida</span>
+									<div class="pk-formats">
+										<label class="pk-format">
+											<input type="radio" name="pk_optimizador_settings[formato_salida]" value="webp" <?php checked($o['formato_salida'], 'webp'); ?>>
+											<span>
+												<strong>WebP</strong>
+												<small>Suele pesar menos. Conserva el fondo transparente.</small>
+											</span>
+										</label>
+										<label class="pk-format">
+											<input type="radio" name="pk_optimizador_settings[formato_salida]" value="jpg" <?php checked($o['formato_salida'], 'jpg'); ?>>
+											<span>
+												<strong>JPG</strong>
+												<small>Máxima compatibilidad. El fondo transparente pasa a blanco.</small>
+											</span>
+										</label>
+									</div>
+								</div>
+							</div>
 
 							<?php $this->render_modulo(
 								'mod_tamanos',
@@ -610,7 +664,8 @@ class PK_Restringir_Imagenes {
 		$nombre    = $file_info['filename'];
 		$extension = isset($file_info['extension']) ? $file_info['extension'] : '';
 
-		$nombre  = strtolower($nombre);
+		// strtolower() no convierte Ñ, Á, É... (UTF-8) y se perderían al limpiar el nombre
+		$nombre  = function_exists('mb_strtolower') ? mb_strtolower($nombre, 'UTF-8') : strtolower($nombre);
 		$acentos = array(
 			'á'=>'a','à'=>'a','ä'=>'a','â'=>'a','ã'=>'a',
 			'é'=>'e','è'=>'e','ë'=>'e','ê'=>'e',
@@ -677,8 +732,8 @@ class PK_Restringir_Imagenes {
 		// Crear imagen destino
 		$dst = imagecreatetruecolor($new_w, $new_h);
 
-		// Preservar transparencia en PNG
-		if ($mime === 'image/png') {
+		// Preservar transparencia en PNG y WebP
+		if ($mime === 'image/png' || $mime === 'image/webp') {
 			imagealphablending($dst, false);
 			imagesavealpha($dst, true);
 			$transparent = imagecolorallocatealpha($dst, 0, 0, 0, 127);
@@ -724,48 +779,21 @@ class PK_Restringir_Imagenes {
 	}
 
 	/**
-	 * Detecta si un archivo PNG tiene transparencia.
-	 * Lee el color type del header IHDR (byte 25):
-	 *   - Tipo 4 (Grayscale+Alpha) y 6 (RGBA): siempre tienen canal alpha.
-	 *   - Tipo 3 (indexado): puede tener un color transparente; se verifica con GD.
-	 *   - Tipos 0 y 2 (Grayscale/RGB puro): sin transparencia.
+	 * Convierte la imagen subida (JPG, PNG o WebP) al formato elegido en los ajustes.
+	 *   - webp: conserva la transparencia.
+	 *   - jpg:  no admite transparencia; el fondo transparente pasa a blanco.
+	 * Las imágenes que ya están en el formato elegido no se tocan.
 	 */
-	private function png_tiene_transparencia($file_path) {
-		global $wp_filesystem;
-		if ( empty( $wp_filesystem ) ) {
-			require_once ABSPATH . 'wp-admin/includes/file.php';
-			WP_Filesystem();
-		}
-		$contents = $wp_filesystem->get_contents( $file_path );
-		if ( false === $contents || strlen( $contents ) < 26 ) {
-			return true; // Si no podemos leer, conservar como PNG por precaución
-		}
-		$color_type = ord( $contents[25] );
-
-		// Alpha nativo
-		if ($color_type === 4 || $color_type === 6) return true;
-
-		// Indexado: comprobar si tiene color transparente definido
-		if ($color_type === 3) {
-			$image = @imagecreatefrompng($file_path);
-			if ($image) {
-				$tiene = imagecolortransparent($image) >= 0;
-				imagedestroy($image);
-				return $tiene;
-			}
-		}
-
-		return false;
-	}
-
-	public function convertir_a_webp($upload) {
+	public function convertir_formato($upload) {
 		if (isset($upload['error']) && $upload['error']) return $upload;
-		if (strpos($upload['type'], 'image') === false) return $upload;
-		if ($upload['type'] === 'image/webp') return $upload;
+
+		$a_jpg   = ($this->opts['formato_salida'] === 'jpg');
+		$destino = $a_jpg ? 'image/jpeg' : 'image/webp';
+		$origen  = ($upload['type'] === 'image/jpg') ? 'image/jpeg' : $upload['type'];
+		if ($origen === $destino || !in_array($origen, array('image/jpeg', 'image/png', 'image/webp'), true)) return $upload;
 
 		$file_path = $upload['file'];
 		$file_info = pathinfo($file_path);
-		$webp_path = $file_info['dirname'] . '/' . $file_info['filename'] . '.webp';
 
 		// Protección decompression bomb: verificar dimensiones reales antes de cargar con GD.
 		// Límite fijo de 25 megapíxeles (~100MB de RAM), independiente de los ajustes del plugin.
@@ -778,31 +806,60 @@ class PK_Restringir_Imagenes {
 		}
 
 		$image = false;
-		switch ($upload['type']) {
+		switch ($origen) {
 			case 'image/jpeg':
-			case 'image/jpg':
 				$image = @imagecreatefromjpeg($file_path);
 				break;
 			case 'image/png':
-				// No convertir PNGs con transparencia: conservarlos como PNG
-				if ($this->png_tiene_transparencia($file_path)) {
-					return $upload;
-				}
 				$image = @imagecreatefrompng($file_path);
+				break;
+			case 'image/webp':
+				// Un WebP animado perdería la animación: se deja como está
+				$cabecera = file_get_contents($file_path, false, null, 0, 64);
+				if ($cabecera !== false && strpos($cabecera, 'ANIM') !== false) return $upload;
+				$image = @imagecreatefromwebp($file_path);
 				break;
 		}
 
 		if (!$image) return $upload;
 
-		$ok = imagewebp($image, $webp_path, 85);
+		// Los PNG indexados deben pasar a color real: imagewebp() no admite paletas
+		if (!imageistruecolor($image)) {
+			imagepalettetotruecolor($image);
+		}
+
+		if ($a_jpg) {
+			// Aplanar sobre fondo blanco
+			$w     = imagesx($image);
+			$h     = imagesy($image);
+			$fondo = imagecreatetruecolor($w, $h);
+			imagefilledrectangle($fondo, 0, 0, $w, $h, imagecolorallocate($fondo, 255, 255, 255));
+			imagealphablending($fondo, true);
+			imagecopy($fondo, $image, 0, 0, 0, 0, $w, $h);
+			imagedestroy($image);
+			$image = $fondo;
+		} else {
+			imagealphablending($image, false);
+			imagesavealpha($image, true);
+		}
+
+		// Nombre libre en la carpeta: "foto.png" no debe sobrescribir un "foto.jpg" o "foto.webp" existente
+		$nuevo_nombre = wp_unique_filename($file_info['dirname'], $file_info['filename'] . ($a_jpg ? '.jpg' : '.webp'));
+		$nuevo_path   = $file_info['dirname'] . '/' . $nuevo_nombre;
+
+		$ok = $a_jpg ? imagejpeg($image, $nuevo_path, 85) : imagewebp($image, $nuevo_path, 85);
 		imagedestroy($image);
 
-		if ($ok) {
-			wp_delete_file( $file_path );
-			$upload['file'] = $webp_path;
-			$upload['url']  = str_replace($file_info['basename'], $file_info['filename'] . '.webp', $upload['url']);
-			$upload['type'] = 'image/webp';
+		// Si la conversión falla, conservar el original
+		if (!$ok || !filesize($nuevo_path)) {
+			if (file_exists($nuevo_path)) wp_delete_file($nuevo_path);
+			return $upload;
 		}
+
+		wp_delete_file($file_path);
+		$upload['file'] = $nuevo_path;
+		$upload['url']  = str_replace($file_info['basename'], $nuevo_nombre, $upload['url']);
+		$upload['type'] = $destino;
 
 		return $upload;
 	}

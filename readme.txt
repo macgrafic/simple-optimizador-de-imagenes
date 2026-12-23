@@ -3,18 +3,18 @@ Contributors: pakocastilla
 Tags: images, optimization, webp, compress, resize
 Requires at least: 5.8
 Tested up to: 6.9
-Stable tag: 1.12
+Stable tag: 1.13
 Requires PHP: 7.4
 License: GPL2
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Automatically optimizes images on upload: converts to WebP, limits file size and dimensions, validates filenames, and removes intermediate sizes.
+Automatically optimizes images on upload: converts to WebP or JPG, limits file size and dimensions, validates filenames, and removes intermediate sizes.
 
 == Description ==
 
 Optimizador de Imágenes processes each image at upload time:
 
-* Converts JPG and opaque PNG images to WebP at quality 85.
+* Converts JPG, PNG and WebP images to the chosen format at quality 85: WebP (keeps transparency) or JPG (transparent areas become white).
 * Limits the maximum file size.
 * Resizes images that exceed the configured maximum width or height.
 * Validates and cleans filenames.
@@ -29,6 +29,13 @@ Each module can be enabled or disabled independently from Settings > Optimizador
 3. Configure the options under Settings > Optimizador de Imágenes.
 
 == Changelog ==
+
+= 1.13 =
+* New option to choose the output format: WebP or JPG.
+* Transparent PNG images are now converted: WebP keeps transparency, JPG uses a white background.
+* Fixed intermediate sizes being generated, and valid filenames rejected, with the browser-side media processing of WordPress 7.1+.
+* Fixed uppercase accented letters and Ñ being dropped from filenames.
+* Converted files no longer overwrite existing files with the same name.
 
 = 1.10 =
 * Security improvements: nonce verification, WP_Filesystem usage, and wp_safe_redirect.
