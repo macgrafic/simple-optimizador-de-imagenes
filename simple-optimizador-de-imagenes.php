@@ -2,7 +2,8 @@
 /**
  * Plugin Name: Simple Optimizador de Imágenes
  * Description: Optimiza automáticamente imágenes: convierte a WebP o JPG, limita tamaño y dimensiones, valida nombres, y elimina tamaños intermedios. Cada función es activable de forma independiente.
- * Version: 1.13
+ * Version: 1.14
+ * Requires PHP: 8.4
  * Author: Paco Castilla
  * Author URI: https://macgrafic.com
  * License: GPL2
@@ -11,13 +12,16 @@
 if (!defined('ABSPATH')) exit;
 
 // ─── Actualizaciones automáticas desde GitHub ─────────────────────────────
-require_once plugin_dir_path(__FILE__) . 'plugin-update-checker/load-v5p5.php';
+// Solo donde puede hacer falta (administración, cron y WP-CLI): así no se carga en cada visita a la web.
 use YahnisElsts\PluginUpdateChecker\v5\PucFactory;
-$pkUpdateChecker = PucFactory::buildUpdateChecker(
-	'https://github.com/macgrafic/simple-optimizador-de-imagenes/',
-	__FILE__,
-	'simple-optimizador-de-imagenes'
-);
+if (is_admin() || wp_doing_cron() || (defined('WP_CLI') && WP_CLI)) {
+	require_once plugin_dir_path(__FILE__) . 'plugin-update-checker/load-v5p5.php';
+	PucFactory::buildUpdateChecker(
+		'https://github.com/macgrafic/simple-optimizador-de-imagenes/',
+		__FILE__,
+		'simple-optimizador-de-imagenes'
+	);
+}
 // ──────────────────────────────────────────────────────────────────────────
 
 class PK_Restringir_Imagenes {
@@ -53,6 +57,9 @@ class PK_Restringir_Imagenes {
 
 		// Validación al subir (peso, dimensiones, nombres — según módulos)
 		add_filter('wp_handle_upload_prefilter', array($this, 'validar_imagen_subida'));
+
+		// Los archivos importados desde una URL no pasan por el filtro anterior: sanear también sus SVG
+		add_filter('wp_handle_sideload_prefilter', array($this, 'validar_svg_importado'));
 
 		// Módulo: Convertir formato (WebP o JPG). La clave sigue siendo mod_webp por compatibilidad
 		if ($this->opts['mod_webp']) {
@@ -101,20 +108,22 @@ class PK_Restringir_Imagenes {
 
 	public function sanitizar_ajustes($input) {
 		$clean = array();
+		$input = is_array($input) ? $input : array();
 		// Módulos (checkbox: 1 si está marcado, 0 si no)
 		foreach (array('mod_webp', 'mod_tamanos', 'mod_dimensiones', 'mod_peso', 'mod_nombres') as $mod) {
 			$clean[$mod] = !empty($input[$mod]) ? 1 : 0;
 		}
 		// Formato de salida (lista cerrada)
 		$clean['formato_salida'] = (isset($input['formato_salida']) && $input['formato_salida'] === 'jpg') ? 'jpg' : 'webp';
-		// Valores numéricos
-		$clean['max_file_size']     = isset($input['max_file_size'])     ? floatval($input['max_file_size'])  : $this->defaults['max_file_size'];
-		$clean['max_width']         = isset($input['max_width'])         ? absint($input['max_width'])         : $this->defaults['max_width'];
-		$clean['max_height']        = isset($input['max_height'])        ? absint($input['max_height'])        : $this->defaults['max_height'];
-		$clean['max_width_banner']  = isset($input['max_width_banner'])  ? absint($input['max_width_banner'])  : $this->defaults['max_width_banner'];
-		$clean['max_height_banner'] = isset($input['max_height_banner']) ? absint($input['max_height_banner']) : $this->defaults['max_height_banner'];
+		// Valores numéricos: dentro del mismo rango que admite el formulario (un 0 rompería el redimensionado)
+		$peso = isset($input['max_file_size']) && is_numeric($input['max_file_size']) ? (float) $input['max_file_size'] : $this->defaults['max_file_size'];
+		$clean['max_file_size'] = min(50, max(0.1, $peso));
+		foreach (array('max_width', 'max_height', 'max_width_banner', 'max_height_banner') as $campo) {
+			$valor         = isset($input[$campo]) && is_numeric($input[$campo]) ? (int) $input[$campo] : $this->defaults[$campo];
+			$clean[$campo] = min(10000, max(100, $valor));
+		}
 		// Palabras prohibidas: sanitizar línea a línea
-		$raw    = isset($input['palabras_prohibidas']) ? $input['palabras_prohibidas'] : '';
+		$raw    = isset($input['palabras_prohibidas']) && is_string($input['palabras_prohibidas']) ? $input['palabras_prohibidas'] : '';
 		$lineas = array_filter(array_map('sanitize_text_field', explode("\n", $raw)));
 		$clean['palabras_prohibidas'] = implode("\n", $lineas);
 		set_transient( 'pk_settings_saved_' . get_current_user_id(), true, 60 );
@@ -561,8 +570,8 @@ class PK_Restringir_Imagenes {
 							<!-- Módulo dimensiones con subsección -->
 							<div class="pk-module <?php echo $o['mod_dimensiones'] ? 'active' : ''; ?>" style="flex-wrap:wrap;">
 								<div class="pk-module-info">
-									<strong>📐  Validar dimensiones</strong>
-									<span>Rechaza imágenes que superen el ancho o alto máximo configurado.</span>
+									<strong>📐  Limitar dimensiones</strong>
+									<span>Reduce automáticamente las imágenes que superen el ancho o alto máximo configurado.</span>
 								</div>
 								<label class="pk-toggle">
 									<input type="checkbox" id="mod_dimensiones" name="pk_optimizador_settings[mod_dimensiones]" value="1" <?php checked($o['mod_dimensiones'], 1); ?>>
@@ -715,10 +724,7 @@ class PK_Restringir_Imagenes {
 			return $file;
 		}
 
-		// Calcular nuevas dimensiones manteniendo proporción
-		$ratio = min($max_w / $w, $max_h / $h);
-		$new_w = (int) round($w * $ratio);
-		$new_h = (int) round($h * $ratio);
+		wp_raise_memory_limit('image');
 
 		// Cargar imagen original
 		$src = false;
@@ -728,6 +734,18 @@ class PK_Restringir_Imagenes {
 			case 'image/webp': $src = @imagecreatefromwebp($file['tmp_name']); break;
 		}
 		if (!$src) return $file;
+
+		// Al guardar se pierde el EXIF: aplicar antes el giro de las fotos de móvil
+		if ($mime === 'image/jpeg') {
+			$src = $this->aplicar_orientacion($src, $file['tmp_name']);
+			$w   = imagesx($src);
+			$h   = imagesy($src);
+		}
+
+		// Calcular nuevas dimensiones manteniendo proporción (mínimo 1 px en imágenes muy alargadas)
+		$ratio = min(1, $max_w / $w, $max_h / $h);
+		$new_w = max(1, (int) round($w * $ratio));
+		$new_h = max(1, (int) round($h * $ratio));
 
 		// Crear imagen destino
 		$dst = imagecreatetruecolor($new_w, $new_h);
@@ -741,7 +759,7 @@ class PK_Restringir_Imagenes {
 		}
 
 		imagecopyresampled($dst, $src, 0, 0, 0, 0, $new_w, $new_h, $w, $h);
-		imagedestroy($src);
+		unset($src);
 
 		// Guardar de vuelta al archivo temporal
 		$ok = false;
@@ -750,7 +768,7 @@ class PK_Restringir_Imagenes {
 			case 'image/png':  $ok = imagepng($dst, $file['tmp_name']); break;
 			case 'image/webp': $ok = imagewebp($dst, $file['tmp_name'], 85); break;
 		}
-		imagedestroy($dst);
+		unset($dst);
 
 		if ($ok) {
 			$file['size'] = filesize($file['tmp_name']);
@@ -760,22 +778,160 @@ class PK_Restringir_Imagenes {
 	}
 
 	/**
-	 * Sanitiza un SVG eliminando scripts y atributos de evento para prevenir XSS.
+	 * Gira o voltea la imagen según la orientación EXIF del JPG original.
+	 */
+	private function aplicar_orientacion($image, $path) {
+		if (!function_exists('exif_read_data')) return $image;
+		$exif = @exif_read_data($path);
+		$o    = is_array($exif) && isset($exif['Orientation']) ? (int) $exif['Orientation'] : 1;
+
+		$grados = array(3 => 180, 4 => 180, 5 => 270, 6 => 270, 7 => 90, 8 => 90);
+		if (isset($grados[$o])) {
+			$girada = imagerotate($image, $grados[$o], 0);
+			if ($girada) $image = $girada;
+		}
+		if (in_array($o, array(2, 4, 5, 7), true)) {
+			imageflip($image, IMG_FLIP_HORIZONTAL);
+		}
+		return $image;
+	}
+
+	// Elementos SVG permitidos (en minúsculas). Todo lo demás se elimina: script, foreignObject, iframe, handler...
+	private const SVG_ELEMENTOS = array(
+		'svg', 'g', 'defs', 'symbol', 'use', 'title', 'desc', 'style', 'switch', 'view', 'a', 'image',
+		'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
+		'text', 'tspan', 'textpath', 'marker', 'pattern', 'mask', 'clippath',
+		'lineargradient', 'radialgradient', 'stop', 'filter',
+		'feblend', 'fecolormatrix', 'fecomponenttransfer', 'fecomposite', 'feconvolvematrix',
+		'fediffuselighting', 'fedisplacementmap', 'fedistantlight', 'fedropshadow', 'feflood',
+		'fefunca', 'fefuncb', 'fefuncg', 'fefuncr', 'fegaussianblur', 'feimage', 'femerge',
+		'femergenode', 'femorphology', 'feoffset', 'fepointlight', 'fespecularlighting',
+		'fespotlight', 'fetile', 'feturbulence',
+		'animate', 'animatetransform', 'animatemotion', 'mpath', 'set',
+	);
+
+	/**
+	 * Sanitiza un SVG para prevenir XSS. Analiza el XML y conserva solo elementos de una lista cerrada,
+	 * sin eventos, sin enlaces peligrosos y sin recursos externos.
+	 *
+	 * @return string|false SVG limpio, o false si no es un SVG válido o no se puede sanear.
 	 */
 	private function sanitizar_svg($contenido) {
-		// Eliminar etiquetas <script>
-		$contenido = preg_replace('/<script[\s\S]*?<\/script>/i', '', $contenido);
+		if (!class_exists('DOMDocument') || !is_string($contenido) || trim($contenido) === '') return false;
 
-		// Eliminar atributos de evento (onclick, onload, onerror, etc.)
-		$contenido = preg_replace('/\s+on\w+=["\'][^"\']*["\']/i', '', $contenido);
+		$previo = libxml_use_internal_errors(true);
+		$dom    = new DOMDocument();
+		$ok     = $dom->loadXML($contenido, LIBXML_NONET);
+		libxml_clear_errors();
+		libxml_use_internal_errors($previo);
 
-		// Eliminar javascript: en atributos href y xlink:href
-		$contenido = preg_replace('/(href|xlink:href)\s*=\s*["\']?\s*javascript:[^"\'>\s]*/i', '$1=""', $contenido);
+		$raiz = $ok ? $dom->documentElement : null;
+		if (!$raiz || strtolower($raiz->localName) !== 'svg') return false;
+		// Las entidades propias permiten ocultar código o agotar la memoria
+		if ($dom->doctype && $dom->doctype->entities && $dom->doctype->entities->length > 0) return false;
 
-		// Eliminar use de fuentes externas (data: y http en src)
-		$contenido = preg_replace('/<use[^>]+href=["\'](?:https?:\/\/|\/\/)[^"\']*["\']/i', '<use', $contenido);
+		// Fuera del elemento raíz no se conserva nada (DOCTYPE, comentarios, hojas de estilo XML)
+		foreach (iterator_to_array($dom->childNodes) as $nodo) {
+			if ($nodo !== $raiz) $dom->removeChild($nodo);
+		}
+		$this->limpiar_nodo_svg($raiz);
 
-		return $contenido;
+		$dom->encoding = 'UTF-8';
+		return $dom->saveXML($raiz);
+	}
+
+	private function limpiar_nodo_svg($el) {
+		foreach (iterator_to_array($el->attributes) as $attr) {
+			if (!$this->atributo_svg_seguro($el, $attr)) $el->removeAttributeNode($attr);
+		}
+
+		foreach (iterator_to_array($el->childNodes) as $hijo) {
+			if ($hijo->nodeType === XML_TEXT_NODE) continue;
+			// CDATA pasa a texto escapado: si el SVG se inserta en el HTML podría interpretarse como etiquetas
+			if ($hijo->nodeType === XML_CDATA_SECTION_NODE) {
+				$el->replaceChild($el->ownerDocument->createTextNode($hijo->data), $hijo);
+				continue;
+			}
+			// title y desc solo pueden contener texto (dentro de una página se interpretan como HTML)
+			if ($hijo->nodeType !== XML_ELEMENT_NODE || in_array(strtolower($el->localName), array('title', 'desc'), true)) {
+				$el->removeChild($hijo);
+				continue;
+			}
+
+			$nombre = strtolower($hijo->localName);
+			$valido = in_array($nombre, self::SVG_ELEMENTOS, true)
+				&& in_array((string) $hijo->namespaceURI, array('', 'http://www.w3.org/2000/svg'), true);
+
+			// Las animaciones no pueden modificar enlaces ni eventos
+			if ($valido && in_array($nombre, array('animate', 'set'), true)) {
+				foreach ($hijo->attributes as $attr) {
+					if (strtolower($attr->localName) !== 'attributename') continue;
+					$objetivo = strtolower(trim($attr->value));
+					if (strpos($objetivo, 'href') !== false || strpos($objetivo, 'on') === 0) $valido = false;
+				}
+			}
+			if ($valido && $nombre === 'style' && !$this->css_svg_seguro($hijo->textContent)) $valido = false;
+
+			if ($valido) {
+				$this->limpiar_nodo_svg($hijo);
+			} else {
+				$el->removeChild($hijo);
+			}
+		}
+	}
+
+	private function atributo_svg_seguro($el, $attr) {
+		$nombre = strtolower($attr->localName);
+		// Sin espacios ni caracteres de control, que los navegadores ignoran en "java\nscript:"
+		$valor  = strtolower(preg_replace('/[\x00-\x20]+/', '', $attr->value));
+
+		if (strpos($nombre, 'on') === 0 || $nombre === 'base') return false;
+
+		if ($nombre === 'href' || $nombre === 'src') {
+			if ($valor === '' || $valor[0] === '#') return true;
+			$elemento = strtolower($el->localName);
+			if ($elemento === 'a') return (bool) preg_match('#^https?://#', $valor);
+			// Imágenes incrustadas: solo mapa de bits, nunca otro SVG ni recursos externos
+			if ($elemento === 'image' || $elemento === 'feimage') {
+				return (bool) preg_match('#^data:image/(png|jpe?g|gif|webp);base64,#', $valor);
+			}
+			return false;
+		}
+
+		if (strpos($valor, 'javascript:') !== false) return false;
+		return $this->css_svg_seguro($attr->value);
+	}
+
+	/**
+	 * Rechaza CSS que cargue recursos externos o use escapes para ocultarlos. url(#id) sí se permite.
+	 */
+	private function css_svg_seguro($css) {
+		$css = strtolower(preg_replace('#/\*.*?\*/#s', '', $css));
+		if (strpos($css, '\\') !== false && preg_match('/\\\\[0-9a-z]/', $css)) return false;
+		if (preg_match('/<|@import|expression\s*\(|javascript:|-moz-binding|image-set\s*\(/', $css)) return false;
+		return !preg_match('/url\(\s*(?!["\']?\s*#)/', $css);
+	}
+
+	/**
+	 * Sanea el SVG del archivo temporal. Si no es posible, lo rechaza.
+	 */
+	private function procesar_svg($file) {
+		$limpio = $this->sanitizar_svg(@file_get_contents($file['tmp_name']));
+		if ($limpio === false || file_put_contents($file['tmp_name'], $limpio) === false) {
+			$file['error'] = sprintf(
+				'El archivo SVG "%s" no es válido o contiene elementos no permitidos. Vuelve a exportarlo como SVG simple.',
+				esc_html($file['name'])
+			);
+			return $file;
+		}
+		$file['size'] = strlen($limpio);
+		return $file;
+	}
+
+	public function validar_svg_importado($file) {
+		if (!empty($file['error']) || empty($file['tmp_name']) || !is_file($file['tmp_name'])) return $file;
+		$extension = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+		return $extension === 'svg' ? $this->procesar_svg($file) : $file;
 	}
 
 	/**
@@ -805,10 +961,14 @@ class PK_Restringir_Imagenes {
 			}
 		}
 
+		wp_raise_memory_limit('image');
+
 		$image = false;
 		switch ($origen) {
 			case 'image/jpeg':
 				$image = @imagecreatefromjpeg($file_path);
+				// WebP se guarda sin EXIF: aplicar antes el giro de las fotos de móvil
+				if ($image) $image = $this->aplicar_orientacion($image, $file_path);
 				break;
 			case 'image/png':
 				$image = @imagecreatefrompng($file_path);
@@ -836,7 +996,7 @@ class PK_Restringir_Imagenes {
 			imagefilledrectangle($fondo, 0, 0, $w, $h, imagecolorallocate($fondo, 255, 255, 255));
 			imagealphablending($fondo, true);
 			imagecopy($fondo, $image, 0, 0, 0, 0, $w, $h);
-			imagedestroy($image);
+			unset($image);
 			$image = $fondo;
 		} else {
 			imagealphablending($image, false);
@@ -848,7 +1008,7 @@ class PK_Restringir_Imagenes {
 		$nuevo_path   = $file_info['dirname'] . '/' . $nuevo_nombre;
 
 		$ok = $a_jpg ? imagejpeg($image, $nuevo_path, 85) : imagewebp($image, $nuevo_path, 85);
-		imagedestroy($image);
+		unset($image);
 
 		// Si la conversión falla, conservar el original
 		if (!$ok || !filesize($nuevo_path)) {
@@ -865,6 +1025,9 @@ class PK_Restringir_Imagenes {
 	}
 
 	public function validar_imagen_subida($file) {
+		// Si la subida ya ha fallado (p. ej. supera el límite del servidor), WordPress muestra su propio error
+		if (!empty($file['error']) || empty($file['tmp_name']) || !is_file($file['tmp_name'])) return $file;
+
 		$extensiones_ok = array('jpg','jpeg','png','webp','pdf','zip','xml','txt');
 		$extension      = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
 
@@ -889,24 +1052,21 @@ class PK_Restringir_Imagenes {
 
 		// SVG: sanitizar contenido para eliminar scripts maliciosos y dejar pasar
 		if ($extension === 'svg') {
-			$svg_content = file_get_contents($file['tmp_name']);
-			$svg_content = $this->sanitizar_svg($svg_content);
-			file_put_contents($file['tmp_name'], $svg_content);
-			return $file;
+			return $this->procesar_svg($file);
 		}
 
 		// Verificar MIME real leyendo el contenido del archivo (no el enviado por el cliente)
-		$tipos_ok  = array('image/jpeg','image/png','image/webp','application/pdf','application/zip','application/x-zip-compressed');
+		$tipos_ok  = array('image/jpeg', 'image/png', 'image/webp');
 		$mime_real = '';
 		if (function_exists('finfo_open')) {
 			$finfo     = finfo_open(FILEINFO_MIME_TYPE);
 			$mime_real = finfo_file($finfo, $file['tmp_name']);
-			finfo_close($finfo);
+			unset($finfo);
 		} elseif (function_exists('mime_content_type')) {
 			$mime_real = mime_content_type($file['tmp_name']);
 		}
 
-		if ($mime_real && !in_array($mime_real, $tipos_ok)) {
+		if (!in_array($mime_real, $tipos_ok, true)) {
 			$file['error'] = sprintf(
 				'El contenido del archivo no coincide con su extensión. El archivo "%s" fue rechazado.',
 				esc_html($file['name'])
@@ -957,7 +1117,7 @@ class PK_Restringir_Imagenes {
 
 				if ($w > $max_w || $h > $max_h) {
 					$file = $this->redimensionar_imagen($file, $max_w, $max_h, $info);
-					if (isset($file['error'])) return $file;
+					if (!empty($file['error'])) return $file;
 				}
 			}
 		}

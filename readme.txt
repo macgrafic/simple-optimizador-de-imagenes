@@ -3,8 +3,8 @@ Contributors: pakocastilla
 Tags: images, optimization, webp, compress, resize
 Requires at least: 5.8
 Tested up to: 6.9
-Stable tag: 1.13
-Requires PHP: 7.4
+Stable tag: 1.14
+Requires PHP: 8.4
 License: GPL2
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -29,6 +29,14 @@ Each module can be enabled or disabled independently from Settings > Optimizador
 3. Configure the options under Settings > Optimizador de Imágenes.
 
 == Changelog ==
+
+= 1.14 =
+* Security: SVG files are now sanitized with a strict XML allowlist, also when imported from a URL. SVG files that cannot be cleaned are rejected.
+* Security: stricter check of the real content of image files.
+* Requires PHP 8.4. Fully compatible with PHP 8.5, without deprecation notices.
+* Phone photos keep their correct orientation when converted or resized.
+* Fixed fatal errors with failed uploads, very elongated images and out-of-range settings.
+* The update checker is only loaded in the admin area, cron and WP-CLI.
 
 = 1.13 =
 * New option to choose the output format: WebP or JPG.
