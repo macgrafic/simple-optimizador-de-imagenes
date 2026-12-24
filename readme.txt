@@ -3,7 +3,7 @@ Contributors: pakocastilla
 Tags: images, optimization, webp, compress, resize
 Requires at least: 5.8
 Tested up to: 6.9
-Stable tag: 1.14
+Stable tag: 1.14.1
 Requires PHP: 8.4
 License: GPL2
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -29,6 +29,9 @@ Each module can be enabled or disabled independently from Settings > Optimizador
 3. Configure the options under Settings > Optimizador de Imágenes.
 
 == Changelog ==
+
+= 1.14.1 =
+* Updates are now only accepted from GitHub (Update URI), to prevent mix-ups with WordPress.org plugins of the same name.
 
 = 1.14 =
 * Security: SVG files are now sanitized with a strict XML allowlist, also when imported from a URL. SVG files that cannot be cleaned are rejected.

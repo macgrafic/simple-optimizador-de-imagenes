@@ -2,7 +2,8 @@
 /**
  * Plugin Name: Simple Optimizador de Imágenes
  * Description: Optimiza automáticamente imágenes: convierte a WebP o JPG, limita tamaño y dimensiones, valida nombres, y elimina tamaños intermedios. Cada función es activable de forma independiente.
- * Version: 1.14
+ * Version: 1.14.1
+ * Update URI: https://github.com/macgrafic/simple-optimizador-de-imagenes/
  * Requires PHP: 8.4
  * Author: Paco Castilla
  * Author URI: https://macgrafic.com
